@@ -523,12 +523,18 @@
                   class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition">
                   Đẩy đề đang mở lên Sheets
                 </button>
+                <button onclick="verifySheetsExams()" type="button"
+                  class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold shadow-sm transition">
+                  Kiểm tra đề trên Sheets
+                </button>
                 <button onclick="syncExamsFromSheets()" type="button"
                   class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition">
                   Tải kho đề từ Sheets
                 </button>
               </div>
             </div>
+            <!-- Thanh báo trạng thái đồng bộ sang điện thoại HS -->
+            <div id="examCloudStatusBanner" class="p-3.5 rounded-xl text-xs sm:text-sm font-semibold"></div>
             <div id="examListContainer" class="grid sm:grid-cols-2 gap-3"></div>
           </div>
 
@@ -1493,7 +1499,9 @@ function jsonResponse(obj) {
     }
 
     function decodePayloadUTF8(str) {
-      const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+      // Bù ký tự '=' cho đủ bội số 4 để tránh lỗi InvalidCharacterError trên iOS Safari / trình duyệt Zalo
+      let b64 = String(str || '').trim().split('&')[0].replace(/-/g, '+').replace(/_/g, '/');
+      while (b64.length % 4 !== 0) b64 += '=';
       const bin = atob(b64);
       const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
       return JSON.parse(new TextDecoder().decode(bytes));
@@ -1507,9 +1515,9 @@ function jsonResponse(obj) {
       const roomParam = params.get('room');
 
       // 1. Link giao bài trực tiếp qua URL Hash (#assign=...)
-      if (window.location.hash && window.location.hash.startsWith('#assign=')) {
+      if (window.location.hash && window.location.hash.includes('assign=')) {
         try {
-          const encoded = window.location.hash.slice('#assign='.length);
+          const encoded = window.location.hash.split('assign=')[1];
           const payload = decodePayloadUTF8(encoded);
           if (payload.exam && payload.exam.id) {
             const idx = examsBank.findIndex(e => e.id === payload.exam.id);
@@ -1525,33 +1533,38 @@ function jsonResponse(obj) {
           refreshLoginExamHeader();
           renderExamListInTeacher();
           showToast('Đã nhận đề kiểm tra Thầy Nam giao!', 'success');
-        } catch (e) {}
+        } catch (e) {
+          showToast('Link giao bài bị cắt ngắn khi gửi qua Zalo. Hãy dùng link đã nối Google Sheets!', 'error');
+        }
       }
 
-      // 2. Link đồng bộ từ Google Sheets (?api=...&exam=...)
+      // 2. Link đồng bộ từ Google Sheets (?api=... hoặc đã lưu sẵn gasUrl trên máy)
       if (roomParam) settings.roomCode = roomParam.trim().toUpperCase();
       if (lockParam === '1') settings.allowStudentChooseExam = false;
       if (examParam) settings.activeExamId = examParam;
 
-      if (apiParam) {
-        settings.gasUrl = apiParam;
-        saveJSON(KEYS.SETTINGS, settings);
+      const apiToUse = apiParam || settings.gasUrl;
+      if (apiToUse) {
+        if (apiParam) {
+          settings.gasUrl = apiParam;
+          saveJSON(KEYS.SETTINGS, settings);
+        }
         const notice = document.getElementById('stuSyncNotice');
         if (notice) notice.classList.remove('hidden');
         try {
-          const res = await fetch(`${apiParam}?action=get_init`);
+          const res = await fetch(`${apiToUse}?action=get_init&t=${Date.now()}`);
           const data = await res.json();
           if (data && data.ok) {
             if (Array.isArray(data.exams) && data.exams.length > 0) {
               data.exams.forEach(newEx => {
                 const idx = examsBank.findIndex(e => e.id === newEx.id);
                 if (idx >= 0) examsBank[idx] = newEx;
-                else examsBank.push(newEx);
+                else examsBank.unshift(newEx);
               });
               saveJSON(KEYS.EXAMS, examsBank);
             }
             if (data.config) {
-              settings = { ...settings, ...data.config, gasUrl: apiParam };
+              settings = { ...settings, ...data.config, gasUrl: apiToUse };
               if (examParam) settings.activeExamId = examParam;
               if (lockParam === '1') settings.allowStudentChooseExam = false;
               saveJSON(KEYS.SETTINGS, settings);
@@ -1559,9 +1572,15 @@ function jsonResponse(obj) {
             applySettingsToUI();
             refreshLoginExamHeader();
             renderExamListInTeacher();
-            showToast('Đã đồng bộ đề kiểm tra mới nhất từ Thầy Nam!', 'success');
+            if (apiParam || (data.exams && data.exams.length > 0)) {
+              showToast('Đã đồng bộ đề kiểm tra mới nhất từ Thầy Nam!', 'success');
+            }
           }
-        } catch (e) {} finally {
+        } catch (e) {
+          if (apiParam) {
+            showToast('Chưa tải được đề từ Google Sheets. Kiểm tra mạng hoặc quyền truy cập Apps Script!', 'error');
+          }
+        } finally {
           if (notice) notice.classList.add('hidden');
         }
       } else if (examParam || roomParam || lockParam) {
@@ -2866,7 +2885,21 @@ function jsonResponse(obj) {
     // =========================================================================
     // 15. QUẢN LÝ ĐỀ THI, ĐỒNG BỘ SHEETS & DÁN ĐỀ TỪ WORD
     // =========================================================================
+    function updateExamCloudStatusBanner() {
+      const el = document.getElementById('examCloudStatusBanner');
+      if (!el) return;
+      if (settings.gasUrl) {
+        el.className = 'p-3.5 rounded-xl text-xs sm:text-sm font-semibold bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 flex flex-wrap items-center justify-between gap-2';
+        el.innerHTML = `<span>✅ <strong>Đã nối Google Sheets:</strong> Đề thầy nạp sẽ tự đẩy lên đám mây. Hãy bấm <strong>"Giao bài (Copy Link)"</strong> (link ngắn an toàn gửi Zalo) để điện thoại học sinh nhận đề ngay.</span>`;
+      } else {
+        el.className = 'p-3.5 rounded-xl text-xs sm:text-sm font-semibold bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-700 text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2';
+        el.innerHTML = `<span>⚠️ <strong>Chưa nối Google Sheets:</strong> Đề mới nạp chỉ lưu trên máy tính này. Nếu gửi link qua Zalo rất dễ bị cắt đuôi khiến điện thoại HS không thấy đề.</span>
+          <button type="button" onclick="switchTeacherTab('settings')" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0">Nối Google Sheets ngay →</button>`;
+      }
+    }
+
     function renderExamListInTeacher() {
+      updateExamCloudStatusBanner();
       const box = document.getElementById('examListContainer');
       box.innerHTML = examsBank.map(ex => {
         const isActive = ex.id === settings.activeExamId;
@@ -2937,7 +2970,35 @@ function jsonResponse(obj) {
       const isBuiltIn = DEFAULT_EXAMS.some(d => d.id === ex.id);
       const payload = isBuiltIn ? { config: shareCfg } : { exam: ex, config: shareCfg };
       const link = `${baseUrl}#assign=${encodePayloadUTF8(payload)}`;
-      copyTextToClipboard(link, `Đã copy Link giao bài "${ex.title}" — Thầy dán vào nhóm Zalo cho học sinh!`);
+      if (link.length > 2500) {
+        copyTextToClipboard(link, `Đã copy Link nhưng link dài (${link.length} ký tự) — Zalo có thể cắt đuôi! Thầy nên nối Google Sheets ở Tab 3 để tạo link ngắn.`);
+      } else {
+        copyTextToClipboard(link, `Đã copy Link giao bài "${ex.title}" — Thầy dán vào nhóm Zalo cho học sinh!`);
+      }
+    }
+
+    async function verifySheetsExams() {
+      if (!settings.gasUrl) {
+        showToast('Thầy chưa dán URL Google Apps Script (/exec) ở Tab 3!', 'error');
+        return;
+      }
+      try {
+        showToast('Đang kiểm tra dữ liệu thực tế trên Google Sheets...', 'info');
+        const res = await fetch(`${settings.gasUrl}?action=get_init&t=${Date.now()}`);
+        const data = await res.json();
+        if (data && data.ok && Array.isArray(data.exams)) {
+          const activeId = data.config ? data.config.activeExamId : '(chưa có cấu hình)';
+          if (data.exams.length === 0) {
+            showToast('Kết nối thành công nhưng Sheet NganHangDe đang TRỐNG! Hãy bấm "Đẩy đề đang mở lên Sheets".', 'error');
+          } else {
+            showToast(`OK! Trên Sheets hiện có ${data.exams.length} đề (Đề đang mở: ${activeId}). Điện thoại HS sẽ nhận được ngay!`, 'success');
+          }
+        } else {
+          showToast('Apps Script phản hồi chưa đúng chuẩn mới. Thầy hãy copy lại mã Code.gs ở Tab 4 và chọn "Triển khai mới"!', 'error');
+        }
+      } catch (e) {
+        showToast('Không đọc được Google Sheets! Kiểm tra quyền truy cập "Bất kỳ ai" khi triển khai Apps Script.', 'error');
+      }
     }
 
     async function pushActiveToSheets() {
@@ -3150,8 +3211,25 @@ Câu 1. Cho E°(Zn2+/Zn) = -0,76 V và E°(Cu2+/Cu) = +0,34 V. Tính E°pin (V).
       }
       if (settings.gasUrl) {
         sendPayloadToBackend({ action: 'save_exam', exam: parsed });
+        sendPayloadToBackend({
+          action: 'save_config',
+          config: {
+            activeExamId: parsed.id,
+            roomCode: settings.roomCode,
+            overrideMinutes: settings.overrideMinutes,
+            controlLevel: settings.controlLevel,
+            maxExits: settings.maxExits,
+            maxAwaySeconds: settings.maxAwaySeconds,
+            allowStudentChooseExam: settings.allowStudentChooseExam,
+            shuffleEnabled: settings.shuffleEnabled,
+            lockAnswers: settings.lockAnswers,
+            allowRefTable: settings.allowRefTable
+          }
+        });
+        showToast(`Đã lưu & tự đẩy đề "${parsed.title}" lên Google Sheets! Bấm "Giao bài (Copy Link)" để gửi Zalo.`, 'success');
+      } else {
+        showToast(`Đã lưu đề "${parsed.title}" trên máy này. Hãy nối Google Sheets ở Tab 3 để điện thoại HS thấy đề!`, 'info');
       }
-      showToast(`Đã lưu đề "${parsed.title}"! Bấm "Giao bài (Copy Link)" để gửi cho học sinh.`, 'success');
     }
 
     function copySheetsRowForWordExam() {
@@ -3188,6 +3266,7 @@ Câu 1. Cho E°(Zn2+/Zn) = -0,76 V và E°(Cu2+/Cu) = +0,34 V. Tính E°pin (V).
       const radios = document.querySelectorAll('input[name="controlLevel"]');
       radios.forEach(r => { r.checked = (Number(r.value) === Number(settings.controlLevel)); });
       updateModeCardStyles();
+      updateExamCloudStatusBanner();
     }
 
     function updateModeCardStyles() {
