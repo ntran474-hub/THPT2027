@@ -213,6 +213,18 @@
 
           <!-- Form xác thực 63 HS -->
           <div class="space-y-4">
+            <!-- Chọn đề thi (HS tự chọn hoặc khóa theo đề GV giao) -->
+            <div id="stuExamSelectWrapper">
+              <label class="block text-xs sm:text-sm font-bold text-slate-700 dark:text-slate-300 mb-1.5">
+                Chọn đề kiểm tra / luyện tập
+                <span id="stuExamLockTag" class="hidden ml-1.5 px-2 py-0.5 rounded-md bg-amber-100 text-amber-800 text-[11px] font-bold">Đề Thầy Nam giao</span>
+              </label>
+              <select id="stuExamSelect" onchange="onStudentExamSelectChange()"
+                class="w-full px-3.5 py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-900 dark:text-white focus:border-blue-600 focus:ring-2 focus:ring-blue-100 outline-none text-sm font-bold">
+              </select>
+              <p id="stuSyncNotice" class="hidden text-xs font-semibold text-blue-600 dark:text-blue-400 mt-1">⏳ Đang tải đề Thầy Nam giao từ hệ thống...</p>
+            </div>
+
             <!-- Cách 1: Gõ SBD tự đối chiếu -->
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -503,13 +515,19 @@
           <div class="bg-white dark:bg-slate-900 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h3 class="text-base sm:text-lg font-extrabold">Kho Đề Thi & Đề Đang Mở</h3>
-                <p class="text-xs text-slate-500">Chọn đề để kích hoạt ngay trên màn hình học sinh.</p>
+                <h3 class="text-base sm:text-lg font-extrabold">Kho Đề Thi & Giao Bài Cho Học Sinh</h3>
+                <p class="text-xs text-slate-500">Bấm <strong>"Giao bài (Copy Link)"</strong> trên bất kỳ đề nào để gửi thẳng vào nhóm Zalo lớp — học sinh mở trên điện thoại sẽ nhận đúng đề đó ngay.</p>
               </div>
-              <button onclick="syncExamsFromSheets()" type="button"
-                class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition">
-                Đồng bộ đề từ Google Sheets (NganHangDe)
-              </button>
+              <div class="flex flex-wrap gap-2">
+                <button onclick="pushActiveToSheets()" type="button"
+                  class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold shadow-sm transition">
+                  Đẩy đề đang mở lên Sheets
+                </button>
+                <button onclick="syncExamsFromSheets()" type="button"
+                  class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-sm transition">
+                  Tải kho đề từ Sheets
+                </button>
+              </div>
             </div>
             <div id="examListContainer" class="grid sm:grid-cols-2 gap-3"></div>
           </div>
@@ -609,6 +627,10 @@
 
             <!-- Các công tắc tính năng -->
             <div class="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer">
+                <span class="text-xs sm:text-sm font-bold">Cho phép học sinh tự chọn đề trong kho (tắt nếu muốn khóa cứng 1 đề thầy giao)</span>
+                <input id="cfgAllowChooseExam" type="checkbox" class="w-5 h-5 accent-blue-600" />
+              </label>
               <label class="flex items-center justify-between gap-3 p-3 rounded-xl bg-slate-50 dark:bg-slate-800/60 cursor-pointer">
                 <span class="text-xs sm:text-sm font-bold">Trộn câu hỏi & đảo đáp án tự động theo từng SBD</span>
                 <input id="cfgShuffle" type="checkbox" class="w-5 h-5 accent-blue-600" />
@@ -1112,6 +1134,27 @@ function doPost(e) {
       ]);
     }
 
+    // 3. Giáo viên đẩy đề mới lên NganHangDe
+    if (data.action === 'save_exam' && data.exam) {
+      var shEx = getOrCreateSheet(ss, 'NganHangDe', ['MaDe', 'TenDe', 'ThoiGianPhut', 'JSON_NoiDung']);
+      var rows = shEx.getDataRange().getValues();
+      var foundRow = -1;
+      for (var i = 1; i < rows.length; i++) {
+        if (String(rows[i][0]) === String(data.exam.id)) { foundRow = i + 1; break; }
+      }
+      var rowData = [data.exam.id, data.exam.title, data.exam.durationMinutes || 15, JSON.stringify(data.exam)];
+      if (foundRow > 0) shEx.getRange(foundRow, 1, 1, 4).setValues([rowData]);
+      else shEx.appendRow(rowData);
+    }
+
+    // 4. Giáo viên lưu cấu hình phòng thi (đề đang mở, mã phòng, luật thi)
+    if (data.action === 'save_config' && data.config) {
+      var shCfg = getOrCreateSheet(ss, 'CauHinhPhongThi', ['Key', 'Value']);
+      shCfg.clearContents();
+      shCfg.appendRow(['Key', 'Value']);
+      shCfg.appendRow(['ACTIVE_CONFIG', JSON.stringify(data.config)]);
+    }
+
     return jsonResponse({ ok: true });
   } catch (err) {
     return jsonResponse({ ok: false, error: err.toString() });
@@ -1124,7 +1167,7 @@ function doGet(e) {
   var action = (e && e.parameter && e.parameter.action) ? e.parameter.action : 'ping';
   var ss = SpreadsheetApp.getActiveSpreadsheet();
 
-  if (action === 'get_exams') {
+  if (action === 'get_exams' || action === 'get_init') {
     var sh = getOrCreateSheet(ss, 'NganHangDe', ['MaDe', 'TenDe', 'ThoiGianPhut', 'JSON_NoiDung']);
     var values = sh.getDataRange().getValues();
     var exams = [];
@@ -1139,7 +1182,14 @@ function doGet(e) {
         } catch (ex) {}
       }
     }
-    return jsonResponse({ ok: true, exams: exams });
+    var config = null;
+    if (action === 'get_init') {
+      var shCfg = ss.getSheetByName('CauHinhPhongThi');
+      if (shCfg && shCfg.getLastRow() >= 2) {
+        try { config = JSON.parse(shCfg.getRange(2, 2).getValue()); } catch (ex) {}
+      }
+    }
+    return jsonResponse({ ok: true, exams: exams, config: config });
   }
 
   return jsonResponse({ ok: true, message: 'API On tot nghiep THPT 2027 - Thay Nam hoa Ready' });
@@ -1192,6 +1242,7 @@ function jsonResponse(obj) {
       controlLevel: 2,
       maxExits: 3,
       maxAwaySeconds: 15,
+      allowStudentChooseExam: true,
       shuffleEnabled: true,
       lockAnswers: true,
       allowRefTable: true,
@@ -1272,6 +1323,9 @@ function jsonResponse(obj) {
       refreshLoginExamHeader();
       renderExamListInTeacher();
       renderLiveTable();
+
+      // Đọc link giao bài từ URL (?api=...&exam=... hoặc #assign=...)
+      initFromUrlParams();
 
       // Lắng nghe BroadcastChannel
       if (bc) {
@@ -1392,46 +1446,121 @@ function jsonResponse(obj) {
       document.getElementById('loginExamTitle').textContent = ex.title;
       document.getElementById('loginExamMeta').textContent =
         `Thời gian: ${mins} phút • ${ex.part1.length} câu Phần I · ${ex.part2.length} câu Phần II · ${ex.part3.length} câu Phần III`;
+
+      // Cập nhật dropdown chọn đề cho học sinh
+      const sel = document.getElementById('stuExamSelect');
+      const lockTag = document.getElementById('stuExamLockTag');
+      if (sel) {
+        if (settings.allowStudentChooseExam) {
+          sel.disabled = false;
+          sel.innerHTML = examsBank.map(item =>
+            `<option value="${escapeHTML(item.id)}" ${item.id === ex.id ? 'selected' : ''}>${escapeHTML(item.title)} (${item.durationMinutes} phút)</option>`
+          ).join('');
+          if (lockTag) lockTag.classList.add('hidden');
+        } else {
+          sel.disabled = true;
+          sel.innerHTML = `<option value="${escapeHTML(ex.id)}" selected>${escapeHTML(ex.title)} (${mins} phút)</option>`;
+          if (lockTag) lockTag.classList.remove('hidden');
+        }
+      }
     }
 
-    // =========================================================================
-    // 7. CHUYỂN CỔNG HỌC SINH / GIÁO VIÊN & XÁC THỰC PIN GIÁO VIÊN
-    // =========================================================================
-    function switchPortal(portal) {
-      if (portal === 'teacher' && examState.active) {
-        showToast('Đang trong phiên thi, không thể chuyển sang Cổng Giáo viên!', 'error');
-        return;
+    function onStudentExamSelectChange() {
+      const val = document.getElementById('stuExamSelect').value;
+      if (!val || !settings.allowStudentChooseExam) return;
+      settings.activeExamId = val;
+      saveJSON(KEYS.SETTINGS, settings);
+      refreshLoginExamHeader();
+    }
+
+    function encodePayloadUTF8(obj) {
+      const json = JSON.stringify(obj);
+      const bytes = new TextEncoder().encode(json);
+      let bin = '';
+      bytes.forEach(b => { bin += String.fromCharCode(b); });
+      return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function decodePayloadUTF8(str) {
+      const b64 = str.replace(/-/g, '+').replace(/_/g, '/');
+      const bin = atob(b64);
+      const bytes = Uint8Array.from(bin, c => c.charCodeAt(0));
+      return JSON.parse(new TextDecoder().decode(bytes));
+    }
+
+    async function initFromUrlParams() {
+      const params = new URLSearchParams(window.location.search);
+      const apiParam = params.get('api');
+      const examParam = params.get('exam');
+      const lockParam = params.get('lock');
+      const roomParam = params.get('room');
+
+      // 1. Trường hợp link giao bài trực tiếp qua URL Hash (#assign=...) — chạy không cần Google Sheets
+      if (window.location.hash && window.location.hash.startsWith('#assign=')) {
+        try {
+          const encoded = window.location.hash.slice('#assign='.length);
+          const payload = decodePayloadUTF8(encoded);
+          if (payload.exam && payload.exam.id) {
+            const idx = examsBank.findIndex(e => e.id === payload.exam.id);
+            if (idx >= 0) examsBank[idx] = payload.exam;
+            else examsBank.unshift(payload.exam);
+            saveJSON(KEYS.EXAMS, examsBank);
+          }
+          if (payload.config) {
+            settings = { ...settings, ...payload.config };
+            saveJSON(KEYS.SETTINGS, settings);
+          }
+          applySettingsToUI();
+          refreshLoginExamHeader();
+          renderExamListInTeacher();
+          showToast('Đã nhận đề kiểm tra Thầy Nam giao!', 'success');
+        } catch {}
       }
 
-      const stuEl = document.getElementById('studentPortal');
-      const teaEl = document.getElementById('teacherPortal');
-      const btnStu = document.getElementById('btnModeStudent');
-      const btnTea = document.getElementById('btnModeTeacher');
-
-      if (portal === 'teacher') {
-        stuEl.classList.add('hidden');
-        teaEl.classList.remove('hidden');
-        btnTea.className = 'px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition bg-blue-600 text-white shadow-sm';
-        btnStu.className = 'px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition text-slate-600 dark:text-slate-300 hover:text-slate-900';
-
-        if (teacherUnlocked) {
-          document.getElementById('teacherLoginView').classList.add('hidden');
-          document.getElementById('teacherDashboardView').classList.remove('hidden');
-          renderLiveTable();
-          renderExamListInTeacher();
-        } else {
-          document.getElementById('teacherLoginView').classList.remove('hidden');
-          document.getElementById('teacherDashboardView').classList.add('hidden');
-          const pinInput = document.getElementById('teacherPinInput');
-          pinInput.value = '';
-          document.getElementById('teacherPinError').classList.add('hidden');
-          setTimeout(() => pinInput.focus(), 50);
+      // 2. Trường hợp link có tham số ?exam=... hoặc ?api=... (đồng bộ từ Google Sheets)
+      if (roomParam) {
+        settings.roomCode = roomParam.trim().toUpperCase();
+      }
+      if (lockParam === '1') {
+        settings.allowStudentChooseExam = false;
+      }
+      if (examParam) {
+        settings.activeExamId = examParam;
+      }
+      if (apiParam) {
+        settings.gasUrl = apiParam;
+        saveJSON(KEYS.SETTINGS, settings);
+        const notice = document.getElementById('stuSyncNotice');
+        if (notice) notice.classList.remove('hidden');
+        try {
+          const res = await fetch(`${apiParam}?action=get_init`);
+          const data = await res.json();
+          if (data && data.ok) {
+            if (Array.isArray(data.exams) && data.exams.length > 0) {
+              data.exams.forEach(newEx => {
+                const idx = examsBank.findIndex(e => e.id === newEx.id);
+                if (idx >= 0) examsBank[idx] = newEx;
+                else examsBank.push(newEx);
+              });
+              saveJSON(KEYS.EXAMS, examsBank);
+            }
+            if (data.config) {
+              settings = { ...settings, ...data.config, gasUrl: apiParam };
+              if (examParam) settings.activeExamId = examParam;
+              if (lockParam === '1') settings.allowStudentChooseExam = false;
+              saveJSON(KEYS.SETTINGS, settings);
+            }
+            applySettingsToUI();
+            refreshLoginExamHeader();
+            renderExamListInTeacher();
+            showToast('Đã đồng bộ đề kiểm tra mới nhất từ Thầy Nam!', 'success');
+          }
+        } catch {} finally {
+          if (notice) notice.classList.add('hidden');
         }
-      } else {
-        teaEl.classList.add('hidden');
-        stuEl.classList.remove('hidden');
-        btnStu.className = 'px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition bg-blue-600 text-white shadow-sm';
-        btnTea.className = 'px-2.5 sm:px-3 py-1.5 rounded-lg text-xs sm:text-sm font-bold transition text-slate-600 dark:text-slate-300 hover:text-slate-900';
+      } else if (examParam || roomParam || lockParam) {
+        saveJSON(KEYS.SETTINGS, settings);
+        applySettingsToUI();
         refreshLoginExamHeader();
       }
     }
@@ -2712,15 +2841,100 @@ function jsonResponse(obj) {
               <h4 class="font-extrabold text-sm mt-2">${escapeHTML(ex.title)}</h4>
               <p class="text-xs text-slate-500 mt-1">${ex.part1.length} câu P.I • ${ex.part2.length} câu P.II • ${ex.part3.length} câu P.III</p>
             </div>
-            <div class="flex items-center gap-2">
+            <div class="flex flex-wrap items-center gap-2">
               <button type="button" onclick="activateExam('${ex.id}')"
-                class="flex-1 py-2 rounded-xl text-xs font-bold transition ${isActive ? 'bg-emerald-600 text-white' : 'bg-blue-600 hover:bg-blue-700 text-white'}">
-                ${isActive ? '✓ Đang mở cho HS' : 'Mở đề này'}
+                class="flex-1 py-2 px-3 rounded-xl text-xs font-bold transition ${isActive ? 'bg-emerald-600 text-white' : 'bg-blue-600 hover:bg-blue-700 text-white'}">
+                ${isActive ? '✓ Đang mở' : 'Mở đề này'}
+              </button>
+              <button type="button" onclick="copyAssignLink('${ex.id}')"
+                class="flex-1 py-2 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition">
+                Giao bài (Copy Link)
               </button>
               ${examsBank.length > 1 ? `<button type="button" onclick="deleteExam('${ex.id}')" class="px-3 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold">Xóa</button>` : ''}
             </div>
           </div>`;
       }).join('');
+    }
+
+    async function copyAssignLink(examId) {
+      const ex = examsBank.find(e => e.id === examId);
+      if (!ex) return;
+
+      // Tự kích hoạt đề này luôn
+      settings.activeExamId = ex.id;
+      saveJSON(KEYS.SETTINGS, settings);
+      renderExamListInTeacher();
+      refreshLoginExamHeader();
+
+      const baseUrl = window.location.origin && window.location.origin !== 'null'
+        ? (window.location.origin + window.location.pathname)
+        : window.location.href.split('#')[0].split('?')[0];
+
+      const shareCfg = {
+        activeExamId: ex.id,
+        roomCode: settings.roomCode,
+        overrideMinutes: settings.overrideMinutes,
+        controlLevel: settings.controlLevel,
+        maxExits: settings.maxExits,
+        maxAwaySeconds: settings.maxAwaySeconds,
+        allowStudentChooseExam: settings.allowStudentChooseExam,
+        shuffleEnabled: settings.shuffleEnabled,
+        lockAnswers: settings.lockAnswers,
+        allowRefTable: settings.allowRefTable
+      };
+
+      // Nếu đã kết nối Google Sheets -> đẩy đề & cấu hình lên Sheets, tạo link gọn ?api=...&exam=...
+      if (settings.gasUrl) {
+        await sendPayloadToBackend({ action: 'save_exam', exam: ex });
+        await sendPayloadToBackend({ action: 'save_config', config: shareCfg });
+        const q = new URLSearchParams({
+          api: settings.gasUrl,
+          exam: ex.id,
+          lock: settings.allowStudentChooseExam ? '0' : '1'
+        });
+        const link = `${baseUrl}?${q.toString()}`;
+        copyTextToClipboard(link, `Đã đẩy đề lên Google Sheets & copy Link giao bài "${ex.title}"!`);
+        return;
+      }
+
+      // Nếu chưa nối Google Sheets:
+      // - Đề có sẵn trong file: dùng tham số gọn ?exam=...
+      // - Đề mới dán từ Word: đóng gói trực tiếp vào #assign=... để điện thoại HS mở là có đề ngay
+      const isBuiltIn = DEFAULT_EXAMS.some(d => d.id === ex.id);
+      let link = '';
+      if (isBuiltIn) {
+        const payload = { config: shareCfg };
+        link = `${baseUrl}#assign=${encodePayloadUTF8(payload)}`;
+      } else {
+        const payload = { exam: ex, config: shareCfg };
+        link = `${baseUrl}#assign=${encodePayloadUTF8(payload)}`;
+      }
+      copyTextToClipboard(link, `Đã copy Link giao bài "${ex.title}" — Thầy dán vào nhóm Zalo cho học sinh!`);
+    }
+
+    async function pushActiveToSheets() {
+      if (!settings.gasUrl) {
+        showToast('Thầy cần dán URL Google Apps Script (/exec) ở Tab 3 trước!', 'error');
+        return;
+      }
+      const ex = getActiveExam();
+      await sendPayloadToBackend({ action: 'save_exam', exam: ex });
+      await sendPayloadToBackend({
+        action: 'save_config',
+        config: {
+          activeExamId: ex.id,
+          roomCode: settings.roomCode,
+          overrideMinutes: settings.overrideMinutes,
+          controlLevel: settings.controlLevel,
+          maxExits: settings.maxExits,
+          maxAwaySeconds: settings.maxAwaySeconds,
+          allowStudentChooseExam: settings.allowStudentChooseExam,
+          shuffleEnabled: settings.shuffleEnabled,
+          lockAnswers: settings.lockAnswers,
+          allowRefTable: settings.allowRefTable
+        }
+      });
+      showToast(`Đã đẩy đề "${ex.title}" và cấu hình phòng thi lên Google Sheets!`, 'success');
     }
 
     function activateExam(examId) {
@@ -2906,7 +3120,10 @@ Câu 1. Cho E°(Zn2+/Zn) = -0,76 V và E°(Cu2+/Cu) = +0,34 V. Tính E°pin (V).
         bc.postMessage({ type: 'EXAMS_UPDATE', payload: examsBank });
         bc.postMessage({ type: 'SETTINGS_UPDATE', payload: settings });
       }
-      showToast(`Đã lưu & mở ngay đề "${parsed.title}" cho học sinh!`, 'success');
+      if (settings.gasUrl) {
+        sendPayloadToBackend({ action: 'save_exam', exam: parsed });
+      }
+      showToast(`Đã lưu đề "${parsed.title}"! Bấm "Giao bài (Copy Link)" để gửi cho học sinh.`, 'success');
     }
 
     function copySheetsRowForWordExam() {
@@ -2932,6 +3149,7 @@ Câu 1. Cho E°(Zn2+/Zn) = -0,76 V và E°(Cu2+/Cu) = +0,34 V. Tính E°pin (V).
       document.getElementById('cfgOverrideMin').value = settings.overrideMinutes || 0;
       document.getElementById('cfgMaxExits').value = settings.maxExits || 3;
       document.getElementById('cfgMaxAway').value = settings.maxAwaySeconds || 15;
+      document.getElementById('cfgAllowChooseExam').checked = settings.allowStudentChooseExam !== false;
       document.getElementById('cfgShuffle').checked = !!settings.shuffleEnabled;
       document.getElementById('cfgLockAnswers').checked = !!settings.lockAnswers;
       document.getElementById('cfgAllowRef').checked = !!settings.allowRefTable;
@@ -2962,6 +3180,7 @@ Câu 1. Cho E°(Zn2+/Zn) = -0,76 V và E°(Cu2+/Cu) = +0,34 V. Tính E°pin (V).
         controlLevel: checked ? Number(checked.value) : 2,
         maxExits: Math.max(1, Number(document.getElementById('cfgMaxExits').value) || 3),
         maxAwaySeconds: Math.max(3, Number(document.getElementById('cfgMaxAway').value) || 15),
+        allowStudentChooseExam: document.getElementById('cfgAllowChooseExam').checked,
         shuffleEnabled: document.getElementById('cfgShuffle').checked,
         lockAnswers: document.getElementById('cfgLockAnswers').checked,
         allowRefTable: document.getElementById('cfgAllowRef').checked,
@@ -2972,6 +3191,23 @@ Câu 1. Cho E°(Zn2+/Zn) = -0,76 V và E°(Cu2+/Cu) = +0,34 V. Tính E°pin (V).
       saveJSON(KEYS.SETTINGS, settings);
       refreshLoginExamHeader();
       if (bc) bc.postMessage({ type: 'SETTINGS_UPDATE', payload: settings });
+      if (settings.gasUrl) {
+        sendPayloadToBackend({
+          action: 'save_config',
+          config: {
+            activeExamId: settings.activeExamId,
+            roomCode: settings.roomCode,
+            overrideMinutes: settings.overrideMinutes,
+            controlLevel: settings.controlLevel,
+            maxExits: settings.maxExits,
+            maxAwaySeconds: settings.maxAwaySeconds,
+            allowStudentChooseExam: settings.allowStudentChooseExam,
+            shuffleEnabled: settings.shuffleEnabled,
+            lockAnswers: settings.lockAnswers,
+            allowRefTable: settings.allowRefTable
+          }
+        });
+      }
       if (notify) showToast('Đã lưu toàn bộ cài đặt phòng thi!', 'success');
     }
 
